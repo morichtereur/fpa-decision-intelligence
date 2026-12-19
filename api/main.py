@@ -10,8 +10,13 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from api import service
+from api import observability, service
 from src import clientpack, config as C
+
+observability.configure_logging()
+# Before the app is built, so the FastAPI and outbound HTTP instrumentation
+# hook in from the first request.
+observability.configure_azure_monitor()
 
 app = FastAPI(title="FP&A Decision Intelligence API")
 
@@ -21,7 +26,13 @@ app.add_middleware(
     allow_origin_regex=C.CORS_ORIGIN_REGEX,
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
+    # Without this the browser hides the id from the frontend's own code.
+    expose_headers=[observability.REQUEST_ID_HEADER],
 )
+# Starlette runs the last-added middleware first. Added after CORS, the
+# request log wraps it, so preflights and CORS rejections are logged and
+# carry a request id too.
+app.add_middleware(observability.RequestLogMiddleware)
 
 
 class ScenarioRequest(BaseModel):

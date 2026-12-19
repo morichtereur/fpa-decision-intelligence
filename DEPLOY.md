@@ -99,6 +99,130 @@ visible from a build log:
 If the planner is inert and the console shows a request blocked before a
 readable response, it is CORS, not the model.
 
+## Azure: the API on Container Apps
+
+An alternative backend host to Render, fully defined in
+[`infra/main.bicep`](infra/main.bicep) and deployed by
+[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) on every green
+`main`. Design and trade-offs: [docs/architecture.md](docs/architecture.md)
+and the ADRs in [docs/adr/](docs/adr/). The frontend stays on Vercel; only
+`NEXT_PUBLIC_API_BASE` changes.
+
+Until the four repository variables in step 3 exist, the deploy job is skipped
+and the pipeline only publishes the image. Nothing fails while Azure is not set
+up.
+
+### 1. Resource group and pipeline identity (once)
+
+```bash
+az login
+SUB=$(az account show --query id -o tsv)
+TENANT=$(az account show --query tenantId -o tsv)
+RG=rg-fpa-di
+REPO=morichtereur/fpa-decision-intelligence
+
+az provider register --namespace Microsoft.App
+az provider register --namespace Microsoft.OperationalInsights
+az group create --name $RG --location westeurope
+RG_ID=$(az group show --name $RG --query id -o tsv)
+
+# App registration the pipeline signs in as — no client secret is created.
+APP_ID=$(az ad app create --display-name gh-fpa-decision-intelligence --query appId -o tsv)
+az ad sp create --id $APP_ID
+
+# Trust GitHub's OIDC tokens for this repository's `production` environment only.
+az ad app federated-credential create --id $APP_ID --parameters "{
+  \"name\": \"github-production\",
+  \"issuer\": \"https://token.actions.githubusercontent.com\",
+  \"subject\": \"repo:$REPO:environment:production\",
+  \"audiences\": [\"api://AzureADTokenExchange\"]
+}"
+
+# Rights stop at the resource group. RBAC Administrator is needed because the
+# template grants the app's identity read access to the Key Vault (ADR 0003).
+az role assignment create --assignee $APP_ID --role Contributor --scope $RG_ID
+az role assignment create --assignee $APP_ID --role "Role Based Access Control Administrator" --scope $RG_ID
+
+echo "AZURE_CLIENT_ID=$APP_ID  AZURE_TENANT_ID=$TENANT  AZURE_SUBSCRIPTION_ID=$SUB  AZURE_RESOURCE_GROUP=$RG"
+```
+
+### 2. Publish the image
+
+Merge to `main`. The `Deploy` workflow builds
+`ghcr.io/morichtereur/fpa-decision-intelligence-api:<sha>` and skips the
+Azure job. Then, once: GitHub → your profile → **Packages** →
+`fpa-decision-intelligence-api` → **Package settings** → change visibility to
+**Public**. A public image needs no pull credential in Azure (ADR 0002).
+
+### 3. Connect the repository
+
+Repository → **Settings → Environments** → create `production` (optionally
+with a required reviewer). Then **Settings → Secrets and variables → Actions →
+Variables** and add the four values printed in step 1:
+
+```
+AZURE_CLIENT_ID   AZURE_TENANT_ID   AZURE_SUBSCRIPTION_ID   AZURE_RESOURCE_GROUP
+```
+
+They are variables, not secrets: none of them grants anything on its own.
+
+### 4. Deploy
+
+**Actions → Deploy → Run workflow.** From now on every green `main` deploys.
+The run summary shows the URL, and the smoke test has already called
+`/api/health` and both clients' `/api/outlook` against it.
+
+Then point the frontend at it: in Vercel set
+`NEXT_PUBLIC_API_BASE = https://<apiUrl from the run>`, redeploy with the build
+cache off. The CORS defaults in `infra/main.bicepparam` already allow the
+Vercel origin and its preview subdomains.
+
+With `minReplicas = 0` the first request after a quiet period starts a replica
+— a few seconds, not Render's thirty. For a live demo, set it to `1` in
+`infra/main.bicepparam` for the day and push.
+
+### 5. Live commentary (optional)
+
+Off by default, because the endpoint is public and each call is billed. To
+enable it, store the key in the vault — it never goes through the pipeline:
+
+```bash
+KV=$(az keyvault list -g $RG --query "[0].name" -o tsv)
+ME=$(az ad signed-in-user show --query id -o tsv)
+az role assignment create --assignee $ME --role "Key Vault Secrets Officer" \
+  --scope $(az keyvault show -n $KV --query id -o tsv)
+az keyvault secret set --vault-name $KV --name anthropic-api-key --value "<key with a spend cap>"
+```
+
+Then set `enableLiveCommentary = true` in `infra/main.bicepparam` and push.
+
+### Rollback
+
+Every image is tagged with its commit and kept. Redeploy an earlier one:
+
+```bash
+az containerapp update -g rg-fpa-di -n ca-fpa-di-api \
+  --image ghcr.io/morichtereur/fpa-decision-intelligence-api:<earlier-sha>
+```
+
+### Tear down
+
+```bash
+az group delete --name rg-fpa-di --yes
+az keyvault purge --name <vault name>   # soft delete keeps it 7 days otherwise
+```
+
+## Running the containers locally
+
+```bash
+docker compose up --build
+```
+
+Cockpit on http://localhost:3000, API docs on http://localhost:8000/docs. The
+API image is the one that ships to Azure; the web image exists so the full
+stack runs with one command. `ANTHROPIC_API_KEY` in your shell or `.env`
+enables live commentary.
+
 ## Updating the screenshots
 
 `docs/*.png` are captured from a production build, so they never show the dev

@@ -1,0 +1,34 @@
+# Full stack locally: `docker compose up --build`, then open
+# http://localhost:3000. API on http://localhost:8000/docs.
+#
+# The cockpit calls the API from two places — server components inside the
+# web container, and the browser on the host — and both use the same
+# NEXT_PUBLIC_API_BASE. The web service therefore shares the API's network
+# namespace, so http://localhost:8000 means the API from either side and no
+# second address is needed. Both ports are published on the api service for
+# that reason.
+#
+# Live commentary is off unless ANTHROPIC_API_KEY is in your shell or .env.
+
+services:
+  api:
+    build: .
+    image: fpa-decision-intelligence-api:local
+    ports:
+      - "8000:8000"
+      - "3000:3000"
+    environment:
+      CORS_ORIGINS: http://localhost:3000
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      LOG_LEVEL: INFO
+
+  web:
+    build:
+      context: ./web
+      args:
+        NEXT_PUBLIC_API_BASE: http://localhost:8000
+    image: fpa-decision-intelligence-web:local
+    network_mode: "service:api"
+    depends_on:
+      api:
+        condition: service_healthy

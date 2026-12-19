@@ -1,12 +1,23 @@
-# Runtime dependencies for the deployed API only.
+# Runtime dependencies for the deployed API only — what the container image
+# installs (see Dockerfile).
 #
 # Deliberately smaller than the repo's requirements.txt: matplotlib belongs
-# to src/report.py and pypdf to src/extract.py, neither of which the API
-# imports. anthropic is included because the deployment does set a key and
-# does serve live commentary; it was left out originally on the assumption
-# that it never would, and that assumption turned into a 500.
+# to src/report.py and src/figures.py, pypdf to src/extract.py and openpyxl to
+# the intake workbook, none of which the API imports. anthropic is included
+# because the deployment can set a key and serve live commentary; it was left
+# out originally on the assumption that it never would, and that assumption
+# turned into a 500. pyyaml and uvicorn were missing for the same reason —
+# the client packs are YAML, and the server has to come from somewhere once
+# the platform no longer supplies it.
 fastapi
+uvicorn[standard]
 numpy
+pyyaml
 python-dotenv
 anthropic
 openai
+
+# Traces and request telemetry to Application Insights. Imported only when
+# APPLICATIONINSIGHTS_CONNECTION_STRING is set (see api/observability.py), so
+# local runs and other hosts are unaffected.
+azure-monitor-opentelemetry

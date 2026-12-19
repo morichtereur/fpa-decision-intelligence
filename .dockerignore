@@ -1,0 +1,23 @@
+# Keep the build context to what the API image copies. Everything below is
+# either not needed at runtime or must never end up in an image.
+.git
+.github
+.env
+.env.*
+!.env.example
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.venv
+venv
+
+web
+tests
+eval
+docs
+infra
+data/raw
+data/*.png
+*.md
+Makefile
+render.yaml

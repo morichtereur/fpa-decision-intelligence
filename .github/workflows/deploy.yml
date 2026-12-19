@@ -1,0 +1,111 @@
+name: Deploy
+
+# Continuous delivery for the API to Azure Container Apps.
+#
+# Runs only after the Tests workflow has passed on main — the image that
+# ships is built from exactly the commit that was tested. No cloud
+# credentials are stored in this repository: GitHub exchanges a short-lived
+# OIDC token for an Azure access token scoped to one resource group
+# (ADR 0003). Until the AZURE_* repository variables are set, the deploy job
+# is skipped and the image is still published.
+
+on:
+  workflow_run:
+    workflows: [Tests]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}-api
+
+jobs:
+  image:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      ref: ${{ steps.ref.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - id: ref
+        run: echo "ref=${IMAGE}:$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Tagged with the commit, never deployed as :latest — a deployment must
+      # name exactly one build, and rolling back means redeploying an old tag.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ steps.ref.outputs.ref }}
+            ${{ env.IMAGE }}:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.event.workflow_run.head_sha || github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    needs: image
+    if: vars.AZURE_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    # A GitHub environment, so approval rules or a wait timer can be added in
+    # the repository settings without touching this file.
+    environment:
+      name: production
+      url: ${{ steps.deploy.outputs.api_url }}/api/health
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - id: deploy
+        name: Deploy infrastructure and image
+        run: |
+          url=$(az deployment group create \
+            --resource-group "${{ vars.AZURE_RESOURCE_GROUP }}" \
+            --name "deploy-${GITHUB_RUN_ID}" \
+            --parameters infra/main.bicepparam \
+            --parameters image="${{ needs.image.outputs.ref }}" \
+            --query properties.outputs.apiUrl.value -o tsv)
+          echo "api_url=$url" >> "$GITHUB_OUTPUT"
+          echo "Deployed ${{ needs.image.outputs.ref }} to $url" >> "$GITHUB_STEP_SUMMARY"
+
+      # The deployment succeeding means Azure accepted the revision, not that
+      # the forecast serves. Probe the real routes, allowing for a cold start.
+      - name: Smoke test
+        run: |
+          base="${{ steps.deploy.outputs.api_url }}"
+          for i in $(seq 1 20); do
+            curl -fsS --max-time 10 "$base/api/health" && break
+            sleep 6
+          done
+          curl -fsS --max-time 30 "$base/api/outlook" > /dev/null
+          curl -fsS --max-time 30 "$base/api/outlook?client=manufacturing_demo" > /dev/null
