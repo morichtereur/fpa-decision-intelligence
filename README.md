@@ -482,6 +482,25 @@ CLIENT DATA  ──►  DATA MAPPING  ──►  CLIENT CONFIGURATION
 | API over all of it | `api/service.py`, `api/main.py` |
 | Interface | `web/` (Next.js, CSS Modules, hand-rolled SVG charts) |
 
+### Deployment
+
+The API ships as one container image, built and smoke-tested on every push and
+deployed by a GitHub Actions pipeline to **Azure Container Apps**, with all
+infrastructure in Bicep (`infra/`). No cloud credentials are stored anywhere:
+the pipeline signs in through OIDC federation, and the LLM key is a Key Vault
+reference resolved by a managed identity. Logs go to Log Analytics as
+structured JSON with a request id on every response, traces to Application
+Insights. The frontend stays on Vercel.
+
+| | |
+|---|---|
+| Containers | `Dockerfile` (API), `web/Dockerfile`, `docker-compose.yml` |
+| Infrastructure as code | `infra/main.bicep`, `infra/main.bicepparam` |
+| CI / CD | `.github/workflows/test.yml`, `.github/workflows/deploy.yml` |
+| Telemetry | `api/observability.py` |
+| Design, security, cost | [`docs/architecture.md`](docs/architecture.md) |
+| Decisions | [`docs/adr/`](docs/adr/) — Container Apps vs. App Service/Functions/AKS, GHCR vs. ACR, no stored credentials |
+
 The data mapping layer is a documented contract
 (`Date · Entity · Business Unit · Region · Account · Metric · Actual · Budget ·
 Forecast`) plus per-client account mappings. **No ERP or EPM connector is
@@ -516,13 +535,19 @@ application code involved.
 
 ```bash
 python3 -m venv .venv && .venv/bin/python -m pip install -r requirements-dev.txt
-make test                    # 231 tests
+make test                    # 288 tests
 make api                     # FastAPI on :8000
 make web                     # Next.js on :3000
 ```
 
+Or the whole stack in containers — the same API image that ships to Azure:
+
 ```bash
-.venv/bin/python -m pytest tests/ -q                        # 231
+docker compose up --build    # cockpit :3000, API :8000
+```
+
+```bash
+.venv/bin/python -m pytest tests/ -q                        # 288
 cd web && npm test && npm run lint && npm run build && npm run typecheck   # 13
 ```
 

@@ -47,3 +47,42 @@ jobs:
       # cockpit fetches from it at runtime, not at build time.
       - run: npm run build
       - run: npm run typecheck
+
+  # The image that deploy.yml ships, built and exercised on every push — a
+  # Dockerfile that only runs on main fails where nobody is looking.
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build API image
+        run: docker build -t api:ci .
+      - name: Smoke-test the running container
+        run: |
+          docker run -d --name api -p 8000:8000 api:ci
+          for i in $(seq 1 30); do
+            curl -fsS http://localhost:8000/api/health && break
+            sleep 2
+          done
+          # Health alone proves the server starts. These prove the image
+          # carries the client packs and facts the forecast needs.
+          curl -fsS http://localhost:8000/api/outlook > /dev/null
+          curl -fsS "http://localhost:8000/api/outlook?client=manufacturing_demo" > /dev/null
+          curl -fsS -D - -o /dev/null http://localhost:8000/api/clients | grep -i '^x-request-id:'
+          # Runs as the unprivileged user, not root.
+          test "$(docker exec api id -u)" != "0"
+      - name: Container logs
+        if: always()
+        run: docker logs api || true
+      - name: Build web image
+        run: docker build -t web:ci web
+
+  infra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint and compile Bicep
+        run: |
+          az bicep install
+          az bicep lint --file infra/main.bicep
+          az bicep build --file infra/main.bicep --stdout > /dev/null
+          az bicep build-params --file infra/main.bicepparam --stdout > /dev/null
